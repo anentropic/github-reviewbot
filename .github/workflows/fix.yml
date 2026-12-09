@@ -1,0 +1,191 @@
+name: Claude Code Fix (reusable)
+
+# Called from a small per-repo workflow (see README.md) when a PR gets the
+# `claude-fix` label. The scheduled jobs that find a break (a weekly
+# latest-dependencies check, a new-release monitor) open a PR with that label;
+# a person can also add it to any PR. Claude finds why the PR's checks fail,
+# fixes it on the PR's branch and comments what it did. It never merges.
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        type: string
+        default: opus
+      label:
+        description: Label that asks for a fix
+        type: string
+        default: claude-fix
+      setup-uv:
+        description: Install uv (astral-sh/setup-uv) before the setup script
+        type: boolean
+        default: false
+      setup:
+        description: >-
+          Shell script run before Claude starts, to install what the repo's
+          build and tests need (e.g. `uv sync --dev`). Empty runs nothing.
+        type: string
+        default: ""
+      runner:
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Whole-job limit; raise it for repos with long builds
+        type: number
+        default: 60
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  fix:
+    # Same-repo branches only: a fork's PR must not get a job with write access.
+    if: >-
+      github.event.action == 'labeled' && github.event.label.name == inputs.label &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.state == 'open'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One fix per PR at a time. A second label while one runs waits for it,
+    # rather than two runs pushing to the same branch.
+    concurrency:
+      group: claude-fix-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # claude-code-action swaps the checkout's GITHUB_TOKEN for the Claude
+      # app's token, so Claude's push starts the PR's CI
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: inputs.setup-uv
+
+      # the break being fixed can be an install failure (a new release that
+      # won't resolve or build), so a failed setup still hands over to Claude
+      - name: Repo setup
+        id: setup
+        if: inputs.setup != ''
+        continue-on-error: true
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -euo pipefail -c "$SETUP"
+
+      # pass the instructions as the prompt (a slash command in .claude/commands
+      # isn't loaded in CI, see review.yml)
+      - name: Build the fix prompt
+        id: prompt
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          SETUP: ${{ inputs.setup }}
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+        run: |
+          setup_note=""
+          if [ "$SETUP_OUTCOME" = failure ]; then
+            setup_note="Note: this job's setup command (\`$SETUP\`) failed before
+          you started, so dependencies may be missing. Its log is in the \"Repo
+          setup\" step of $RUN_URL. If the install failure is the break, fix that."
+          fi
+          {
+            echo "prompt<<FIX_PROMPT_EOF"
+            cat <<EOF
+          Pull request $PR_URL (branch \`$BRANCH\`, base \`$BASE\`) needs a fix.
+          It was usually opened by a scheduled job that found a break: a weekly
+          run against the newest dependency versions, or a new-release monitor.
+          Its description links the failed run. If it doesn't, read the failing
+          checks on the PR's head commit. The label is often added as the PR
+          opens, so the PR's own checks may still be running: don't wait for
+          them, start from the linked run.
+          $setup_note
+
+          Your job: find why it fails, fix the cause on this branch, and report.
+
+          1. Read the PR (\`gh pr view $PR\`, \`gh pr diff $PR\`) and the failed
+             run's log. Scheduled checks often run their steps with
+             continue-on-error, so \`gh run view <run-id> --log-failed\` can miss
+             the step that broke: list the steps with
+             \`gh run view <run-id> --json jobs\` and read the full log
+             (\`--log\`) where needed. Read AGENTS.md, CLAUDE.md and REVIEW.md
+             if the repo has them, and follow them.
+          2. Reproduce the failure locally before changing code, with the same
+             commands, tools and Python or toolchain version as the failed job
+             (read its workflow file; install what this job's setup left out).
+             For a bug, write a test that fails first when the repo's rules ask
+             for that.
+          3. Fix the root cause. Usually that means adapting to a changed
+             dependency or engine API, or raising or capping a version where the
+             new release is really broken (say which, and why).
+          4. Run the repo's fast checks and the tests that cover the change, and
+             show they pass.
+          5. Commit with a clear message and \`git push origin HEAD:$BRANCH\`.
+             Pushing starts the PR's CI, which is the real check.
+          6. Comment on the PR (\`gh pr comment $PR --body-file <file>\`): the
+             cause, what you changed, how you checked it, and anything left over.
+
+          Never:
+          - skip, disable, mark xfail or delete a test, or weaken an assertion,
+            to get green
+          - edit \`.github/workflows/actions.lock\` by hand
+          - change files under \`.github/workflows/\` (this job can't push them);
+            if the fix needs one, describe the change in your comment
+          - merge, approve, close the PR, or push to any other branch
+          - name a person in commits or comments
+
+          If you can't find or fix the cause, push nothing. Comment what you
+          found, what you tried and what a person needs to decide.
+          EOF
+            echo "FIX_PROMPT_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: anthropics/claude-code-action@v1.0.273
+        id: claude
+        with:
+          # from `claude setup-token`: uses a Claude subscription, not API billing
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          display_report: true
+          settings: '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}'
+          prompt: ${{ steps.prompt.outputs.prompt }}
+          # a fix needs the repo's own build and test commands, which differ per
+          # repo, so Bash is open. The job only runs on same-repo branches, from
+          # a label that needs write access to add.
+          claude_args: >-
+            --model ${{ inputs.model }}
+            --allowedTools "Bash,Read,Write,Edit,MultiEdit,Grep,Glob,Task,Agent,WebFetch,WebSearch"
+
+      - name: List denied tool calls
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          jq -r '[.[] | select(.type == "result") | .permission_denials // [] | .[]]
+          | if length == 0 then "No tool calls were denied"
+          else .[] | "Denied \(.tool_name): \(.tool_input | tostring | .[0:500])" end' \
+            "$EXECUTION_FILE" || true
+          jq -r '.[] | select(.type == "result")
+          | "Ended: \(.subtype), \(.num_turns) turns. Final message: \(.result // "" | .[0:2000])"' \
+            "$EXECUTION_FILE" || true
+
+      # a fix run that fails or times out says so on the PR, so it isn't
+      # mistaken for one still working
+      - name: Report a failed run
+        if: failure() || cancelled()
+        run: |
+          gh pr comment "$PR" --body "The Claude fix run did not finish: $RUN_URL. Add the \`${{ inputs.label }}\` label again to retry."
+
+      # clear the label so adding it again starts a fresh run
+      - name: Remove the fix label
+        if: always()
+        run: gh api -X DELETE "repos/${{ github.repository }}/issues/$PR/labels/${{ inputs.label }}" || true

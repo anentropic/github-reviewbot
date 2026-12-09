@@ -101,3 +101,62 @@ Add a `with:` block under `uses:` to change them:
 
 If you change `reviewer` or `label`, change the matching name in the
 `if:` line too, since that line decides which requests start a review.
+
+## Fixing a PR
+
+`.github/workflows/fix.yml` is a second shared workflow. Add the `claude-fix`
+label to a PR and Claude finds why its checks fail, fixes the cause on the
+PR's branch, and comments what it did: the cause, the change, how it checked
+it, and anything left for a person. If it can't fix it, it pushes nothing and
+comments what it found. It never merges, approves or closes a PR, and never
+skips or weakens a test to get green. The label is removed when the run ends,
+so adding it again retries.
+
+The scheduled jobs that find a break (a weekly run against the newest
+dependency versions, a new-release monitor) open their PR with the label, so
+Claude starts on it at once. That needs the PR opened with an app token or a
+PAT: a label added with `GITHUB_TOKEN` starts no workflow, so on that fallback
+add the label by hand.
+
+Claude's push uses the Claude GitHub App's token, so the PR's CI runs on it.
+That token can't change files under `.github/workflows/`; when a fix needs
+one, Claude describes the change in its comment instead.
+
+Add `.github/workflows/claude-fix.yml`:
+
+```yaml
+name: Claude Fix
+
+on:
+  pull_request:
+    types: [labeled]
+
+jobs:
+  fix:
+    if: github.event.label.name == 'claude-fix'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    uses: anentropic/github-reviewbot/.github/workflows/fix.yml@main
+    with:
+      setup-uv: true
+      setup: uv sync --dev
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+```
+
+Options:
+
+- `model`: the Claude model (default `opus`)
+- `label`: the label that starts a fix and is removed after (default
+  `claude-fix`); change the `if:` line to match
+- `setup-uv`: install uv first (default false)
+- `setup`: a shell script run before Claude starts, to install what the
+  build and tests need (default none)
+- `runner`: the runner label (default `ubuntu-latest`)
+- `timeout-minutes`: the job's limit (default 60); raise it for a repo with a
+  long build
+
