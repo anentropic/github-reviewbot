@@ -72,8 +72,12 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         if: inputs.setup-uv
 
+      # the break being fixed can be an install failure (a new release that
+      # won't resolve or build), so a failed setup still hands over to Claude
       - name: Repo setup
+        id: setup
         if: inputs.setup != ''
+        continue-on-error: true
         env:
           SETUP: ${{ inputs.setup }}
         run: bash -euo pipefail -c "$SETUP"
@@ -86,7 +90,15 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           BASE: ${{ github.event.pull_request.base.ref }}
+          SETUP: ${{ inputs.setup }}
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
         run: |
+          setup_note=""
+          if [ "$SETUP_OUTCOME" = failure ]; then
+            setup_note="Note: this job's setup command (\`$SETUP\`) failed before
+          you started, so dependencies may be missing. Its log is in the \"Repo
+          setup\" step of $RUN_URL. If the install failure is the break, fix that."
+          fi
           {
             echo "prompt<<FIX_PROMPT_EOF"
             cat <<EOF
@@ -95,6 +107,7 @@ jobs:
           run against the newest dependency versions, or a new-release monitor.
           Its description links the failed run. If it doesn't, read the failing
           checks on the PR's head commit.
+          $setup_note
 
           Your job: find why it fails, fix the cause on this branch, and report.
 
