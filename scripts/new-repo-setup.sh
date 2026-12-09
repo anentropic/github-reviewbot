@@ -9,7 +9,7 @@
 #   - sets BOT_APP_ID and BOT_APP_PRIVATE_KEY as Actions AND Dependabot secrets,
 #     except on public s-layer/* repos: those get the s-layer org secrets. s-layer is on
 #     the free plan, so org secrets only reach public repos; private ones still need copies.
-#   - creates the `claude-review` label
+#   - creates the `claude-review` and `claude-fix` labels
 #   - on anentropic/* repos only: invites anentropic-reviewbot (write) and sets
 #     CLAUDE_CODE_OAUTH_TOKEN (s-layer has the bot as a member and the token as an org secret)
 #
@@ -17,7 +17,7 @@
 # installations. GitHub only allows that API with a GitHub App user token, which gh
 # doesn't have, so the script prints the settings link at the end instead.
 #
-# In-repo files (claude-review.yml, dependabot-automerge.yml, weekly.yml, the AGENTS.md
+# In-repo files (claude-review.yml, claude-fix.yml, dependabot-automerge.yml, weekly.yml, the AGENTS.md
 # "Opening pull requests" section) come from cookiecutter-python-uv-library or a PR.
 #
 # One-time setup (keychain, login keychain):
@@ -58,6 +58,9 @@ for r in "$@"; do
   gh label create claude-review --repo "$r" --color 7057ff \
     --description "Request a Claude review" --force >/dev/null
   echo "  claude-review label ok"
+  gh label create claude-fix --repo "$r" --color d93f0b \
+    --description "Ask Claude to fix this PR's failing checks" --force >/dev/null
+  echo "  claude-fix label ok"
 
   if [ "$owner" = anentropic ]; then
     [ -n "$TOKEN" ] || TOKEN=$(kc claude-code-oauth-token)
