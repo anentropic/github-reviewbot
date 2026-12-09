@@ -106,16 +106,25 @@ jobs:
           It was usually opened by a scheduled job that found a break: a weekly
           run against the newest dependency versions, or a new-release monitor.
           Its description links the failed run. If it doesn't, read the failing
-          checks on the PR's head commit.
+          checks on the PR's head commit. The label is often added as the PR
+          opens, so the PR's own checks may still be running: don't wait for
+          them, start from the linked run.
           $setup_note
 
           Your job: find why it fails, fix the cause on this branch, and report.
 
           1. Read the PR (\`gh pr view $PR\`, \`gh pr diff $PR\`) and the failed
-             run's log (\`gh run view <run-id> --log-failed\`). Read AGENTS.md,
-             CLAUDE.md and REVIEW.md if the repo has them, and follow them.
-          2. Reproduce the failure locally before changing code. For a bug, write
-             a test that fails first when the repo's rules ask for that.
+             run's log. Scheduled checks often run their steps with
+             continue-on-error, so \`gh run view <run-id> --log-failed\` can miss
+             the step that broke: list the steps with
+             \`gh run view <run-id> --json jobs\` and read the full log
+             (\`--log\`) where needed. Read AGENTS.md, CLAUDE.md and REVIEW.md
+             if the repo has them, and follow them.
+          2. Reproduce the failure locally before changing code, with the same
+             commands, tools and Python or toolchain version as the failed job
+             (read its workflow file; install what this job's setup left out).
+             For a bug, write a test that fails first when the repo's rules ask
+             for that.
           3. Fix the root cause. Usually that means adapting to a changed
              dependency or engine API, or raising or capping a version where the
              new release is really broken (say which, and why).
