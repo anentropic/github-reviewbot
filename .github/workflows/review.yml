@@ -316,7 +316,7 @@ jobs:
             echo "REVIEW_PROMPT_EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: anthropics/claude-code-action@v1.0.273
+      - uses: anthropics/claude-code-action@v1.0.295
         id: claude
         if: ${{ !github.event.pull_request.draft }}
         with:
