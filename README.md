@@ -11,7 +11,14 @@ label is cleared, so you can ask again.
 Asking again after new commits runs a re-review: Claude reviews only what
 changed in the PR's files since its last review, and says which of the
 earlier findings are fixed. Asking again on a commit it already reviewed
-runs a full review.
+runs a full review. A review always covers the commit the request was made
+on, and names that commit, so a push made while it runs is left for the next
+re-review rather than counted as reviewed.
+
+Each review also runs a code-slop pass: it reads the catalogue of the
+`code-slop` plugin in [for-agents](https://github.com/anentropic/for-agents)
+and flags slop patterns (one-off abstractions, tests that pin details,
+side-channel dicts and so on) as optional findings, marked "Slop".
 
 Only one review runs per PR at a time: asking again while one is running (or
 requesting a review and adding the label together) cancels the older run.
@@ -98,6 +105,9 @@ Add a `with:` block under `uses:` to change them:
   capped at 15 minutes) and public repos use `ubuntu-latest`, which is free
   for them. Set `runner: ubuntu-latest` on a private repo whose reviews run
   close to 15 minutes.
+- `code_slop`: run the code-slop pass (default `true`)
+- `code_slop_ref`: the branch, tag or commit of for-agents to read the
+  code-slop catalogue from (default `main`)
 
 If you change `reviewer` or `label`, change the matching name in the
 `if:` line too, since that line decides which requests start a review.

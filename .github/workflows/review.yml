@@ -24,6 +24,16 @@ on:
           repos and ubuntu-latest for public ones (see the note on the job).
         type: string
         default: ""
+      code_slop:
+        description: >-
+          Add a pass that looks for code slop, using the catalogue of the
+          code-slop plugin in anentropic/for-agents
+        type: boolean
+        default: true
+      code_slop_ref:
+        description: Branch, tag or commit of anentropic/for-agents to read the catalogue from
+        type: string
+        default: main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -81,8 +91,12 @@ jobs:
           - All tools work. Do not test tools or make exploratory calls.
           - Only call a tool when the task needs it.
           - Run each shell command on its own: no pipes, `&&`, redirects, heredocs
-            or `$(...)`, which the permission rules reject. Get the head commit SHA
-            from `gh pr view $ARGUMENTS --json headRefOid`.
+            or `$(...)`, which the permission rules reject.
+          - The commit under review is $HEAD_SHA, the PR's head when the review
+            was requested; the working tree is that commit merged into the base
+            branch. Review that commit even if the PR has had pushes since: the
+            next review starts from the commit this one names, so a later commit
+            reviewed here under this one's name would never be reviewed.
           - Never put comment text on the command line: backticks or `$` inside
             `--body "..."` count as command substitution and the command is denied.
             Write it to a file with the Write tool instead, as step 6 says.
@@ -104,8 +118,9 @@ jobs:
              them, and CI does. Do not try to confirm claims like "all tests
              pass" either.
 
-          3. Read the PR title, description and the full `gh pr diff`, and summarise
-             the change and its intent for yourself.
+          3. Read the PR title, description and the full diff, and summarise the
+             change and its intent for yourself. The diff at $HEAD_SHA is in
+             `.review/pr.diff`; if that file is missing, use `gh pr diff`.
 
           4. Review the change in the three passes below. Launch each pass as a
              subagent in parallel if you can; if subagents are not available, do every
@@ -164,7 +179,7 @@ jobs:
 
              ```json
              {
-               "commit_id": "<head commit SHA>",
+               "commit_id": "$HEAD_SHA",
                "event": "COMMENT",
                "body": "<the summary below>",
                "comments": [
@@ -221,6 +236,20 @@ jobs:
              or tool calls were denied; then say so in the summary.
           REVIEW_PR_EOF
 
+      # the diff of the commit the review was requested on. `gh pr diff` shows
+      # the PR as it is now, which can include pushes made during the review
+      - name: Save the PR's diff at the requested commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p .review
+          if ! gh api -H "Accept: application/vnd.github.diff" \
+            "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" > .review/pr.diff; then
+            echo "Can't get the diff at $HEAD_SHA; the review will read gh pr diff"
+            rm -f .review/pr.diff
+          fi
+
       # a re-review looks at what changed since the bot's last review, not the
       # whole PR again. With no earlier review, a request on the commit already
       # reviewed, or an earlier commit that can't be fetched, it is a full review
@@ -244,13 +273,12 @@ jobs:
             echo "Full review: can't fetch the last reviewed commit $last_sha or the head $HEAD_SHA"
             exit 0
           fi
-          mkdir -p .review
           # the files endpoint lists up to 3000 files, where `gh pr diff` refuses
           # a PR of more than 300
           if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate \
             --jq '.[].filename' > .review/files.txt; then
             echo "Full review: can't list the PR's files"
-            rm -rf .review
+            rm -f .review/files.txt .review/changes-since-last-review.diff
             exit 0
           fi
           readarray -t files < .review/files.txt
@@ -262,7 +290,7 @@ jobs:
           # after a rebase and leaves out changes merged in from the base branch
           if ! git diff "$last_sha" "$HEAD_SHA" -- "${files[@]}" > .review/changes-since-last-review.diff; then
             echo "Full review: can't diff $last_sha against $HEAD_SHA"
-            rm -rf .review
+            rm -f .review/files.txt .review/changes-since-last-review.diff
             exit 0
           fi
           {
@@ -277,6 +305,25 @@ jobs:
           echo "Re-review since $last_sha: $(wc -l < .review/changes-since-last-review.diff) diff lines"
           echo "last_sha=$last_sha" >> "$GITHUB_OUTPUT"
 
+      # the code-slop plugin's skill and catalogue, read as files: Claude Code
+      # in CI doesn't load slash commands, so a plugin skill can't be relied on
+      # to load either. for-agents is public, so any token can read it
+      - name: Fetch the code-slop catalogue
+        id: slop
+        if: inputs.code_slop
+        env:
+          REF: ${{ inputs.code_slop_ref }}
+        run: |
+          mkdir -p .review/code-slop
+          base=repos/anentropic/for-agents/contents/code-slop/skills/review
+          if gh api -H "Accept: application/vnd.github.raw" "$base/SKILL.md?ref=$REF" > .review/code-slop/SKILL.md \
+            && gh api -H "Accept: application/vnd.github.raw" "$base/references/patterns.md?ref=$REF" > .review/code-slop/patterns.md; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Can't fetch the code-slop catalogue at $REF; reviewing without the slop pass"
+            rm -rf .review/code-slop
+          fi
+
       # pass the command's text as the prompt: a "/review-pr" prompt relies on
       # Claude Code loading .claude/commands, and in CI it didn't, so the run
       # fell back to the built-in /code-review and never posted
@@ -285,12 +332,42 @@ jobs:
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           REVIEWS_API: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LAST_SHA: ${{ steps.since.outputs.last_sha }}
+          SLOP: ${{ steps.slop.outputs.ok }}
         run: |
           {
             echo "prompt<<REVIEW_PROMPT_EOF"
             awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { f = 0; next } !f' \
-              .claude/commands/review-pr.md | sed -e "s#\$ARGUMENTS#$PR_URL#g" -e "s#\$REVIEWS_API#$REVIEWS_API#g"
+              .claude/commands/review-pr.md \
+              | sed -e "s#\$ARGUMENTS#$PR_URL#g" -e "s#\$REVIEWS_API#$REVIEWS_API#g" -e "s#\$HEAD_SHA#$HEAD_SHA#g"
+            # a repo's own review-pr.md may still look the head up itself
+            sed "s#\$HEAD_SHA#$HEAD_SHA#g" <<'HEAD_EOF'
+
+          **The commit under review is $HEAD_SHA.** Post the review with that
+          `commit_id`, even if `gh pr view` shows a newer head.
+          HEAD_EOF
+            if [ "$SLOP" = "true" ]; then
+              cat <<'SLOP_EOF'
+
+          **Add a code-slop pass.** Run it alongside the other passes, as one more
+          subagent if you launch them, and give it the same inputs they get.
+          - It reads `.review/code-slop/patterns.md`, a catalogue of slop
+            patterns: code that is statistically likely but adds no value. Then
+            it reads sections 3 and 4 of `.review/code-slop/SKILL.md` for how to
+            judge a candidate and how to set severity and confidence. Skip that
+            file's scope section: this review's scope applies. Skip its report
+            format too: the pass returns issues like the other passes, each with
+            the pattern name, severity, confidence and treatment.
+          - Report a slop finding with high severity and high confidence as an
+            **Issue** only when you can also trace a realistic path from it to a
+            wrong result, crash, data loss or security hole. Every other
+            slop finding is **Worth a look**. Drop low-confidence findings.
+          - Start each slop comment's text, after "(optional)" where it has one,
+            with "Slop (<pattern name>):", and end it with the treatment.
+          - Name the slop pass in the `Passes run` line.
+          SLOP_EOF
+            fi
             if [ -n "$LAST_SHA" ]; then
               sed "s#\$LAST_SHA#$LAST_SHA#g" <<'RE_REVIEW_EOF'
 
@@ -298,12 +375,14 @@ jobs:
           Review what changed since then, not the whole PR again:
           - `.review/changes-since-last-review.diff` holds the changes to the PR's
             files since that review. Run the passes on those changes only. Still
-            read the full `gh pr diff`, since inline comments must sit on lines it
+            read the full PR diff, since inline comments must sit on lines it
             contains, and read the surrounding code where a pass needs it. Lines
             unchanged since the last review are out of scope.
           - `.review/last-review.md` holds that review's summary and inline
-            comments. Check whether the new changes fix each of its findings. Do
-            not post an earlier finding again as an inline comment.
+            comments. Check whether each of its findings is fixed now. Read the
+            code the finding is about as it is at the commit under review, not
+            only the diff: a fix can sit in a commit the last review never saw.
+            Do not post an earlier finding again as an inline comment.
           - If the changes are small (about 200 changed lines or fewer), do the
             passes yourself rather than launching subagents.
           - In the summary, add a line after the bold sentence:
