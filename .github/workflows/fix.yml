@@ -168,6 +168,12 @@ jobs:
           # Only our own bot app: it adds the label to the PRs it opens, and
           # its key is only in our repos' secrets. A human actor passes anyway
           allowed_bots: ${{ inputs.allowed-bots }}
+          # the action denies commands that run the checkout's code (uv sync,
+          # pytest) when it can't confirm the PR's author has write access,
+          # which it can't for a bot app. A fix can't work without them, so
+          # trust where the branch lives instead: only a fork's branch is
+          # untrusted, and the job's `if:` already skips forks
+          restrict_untrusted_prs: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           # a fix needs the repo's own build and test commands, which differ per
           # repo, so Bash is open. The job only runs on same-repo branches, from
           # a label that needs write access to add.
