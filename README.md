@@ -169,4 +169,7 @@ Options:
 - `runner`: the runner label (default `ubuntu-latest`)
 - `timeout-minutes`: the job's limit (default 60); raise it for a repo with a
   long build
+- `allowed-bots`: the bot apps whose `claude-fix` label starts a run (default
+  `anentropic[bot]`, the bot app that opens the scheduled fix PRs).
+  claude-code-action refuses a run started by any other bot
 
