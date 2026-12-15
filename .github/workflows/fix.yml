@@ -33,6 +33,12 @@ on:
         description: Whole-job limit; raise it for repos with long builds
         type: number
         default: 60
+      allowed-bots:
+        description: >-
+          Comma-separated GitHub App bots whose label starts a fix (the jobs
+          that open fix PRs add the label as the bot app). Never '*'.
+        type: string
+        default: anentropic[bot]
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -158,6 +164,10 @@ jobs:
           display_report: true
           settings: '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}'
           prompt: ${{ steps.prompt.outputs.prompt }}
+          # the action refuses a run a bot started unless the bot is listed.
+          # Only our own bot app: it adds the label to the PRs it opens, and
+          # its key is only in our repos' secrets. A human actor passes anyway
+          allowed_bots: ${{ inputs.allowed-bots }}
           # a fix needs the repo's own build and test commands, which differ per
           # repo, so Bash is open. The job only runs on same-repo branches, from
           # a label that needs write access to add.
