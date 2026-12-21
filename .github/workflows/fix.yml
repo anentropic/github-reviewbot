@@ -68,12 +68,17 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      # claude-code-action swaps the checkout's GITHUB_TOKEN for the Claude
-      # app's token, so Claude's push starts the PR's CI
+      # Claude must push with the Claude app's token, which claude-code-action
+      # sets up as a git credential: a GITHUB_TOKEN push starts no push
+      # workflows and leaves the PR's others waiting for approval. The action
+      # doesn't find the GITHUB_TOKEN that checkout saves (in a file included
+      # with includeIf since v6), and git would use that one first, so don't
+      # save it
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@v10.4.2
         if: inputs.setup-uv
