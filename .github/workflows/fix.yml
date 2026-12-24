@@ -161,7 +161,7 @@ jobs:
             echo "FIX_PROMPT_EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: anthropics/claude-code-action@v1.0.273
+      - uses: anthropics/claude-code-action@v1.0.298
         id: claude
         with:
           # from `claude setup-token`: uses a Claude subscription, not API billing
